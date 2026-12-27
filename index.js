@@ -7,7 +7,8 @@
        description: "Lecture automatique via cinesrc.st sans choix de source",
        resources: ["stream"],
        types: ["movie", "series"],
-       idPrefixes: ["tmdb"]
+       idPrefixes: ["tmdb"],
+      catalogs: []
    });
 
    builder.defineStreamHandler(async ({ type, id }) => {
