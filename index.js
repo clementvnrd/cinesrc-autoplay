@@ -1,8 +1,9 @@
 const { addonBuilder, serveHTTP } = require("stremio-addon-sdk");
+const { chromium } = require("playwright");
 
 const builder = new addonBuilder({
     id: "org.cinesrc.autoplay",
-    version: "1.0.1",
+    version: "3.0.0",
     name: "CineSrc Auto-Play",
     description: "Lecture automatique via cinesrc.st sans choix de source",
     resources: ["stream"],
@@ -12,8 +13,6 @@ const builder = new addonBuilder({
 });
 
 const tmdbCache = new Map();
-
-// Convertit un id IMDb (tt...) en id TMDB via Cinemeta (sans clé API)
 async function toTmdbId(type, baseId) {
     if (!baseId.startsWith("tt")) return baseId;
     if (tmdbCache.has(baseId)) return tmdbCache.get(baseId);
@@ -23,9 +22,57 @@ async function toTmdbId(type, baseId) {
         const tmdbId = meta.moviedb_id || meta.tmdb_id;
         if (tmdbId) tmdbCache.set(baseId, String(tmdbId));
         return tmdbId ? String(tmdbId) : null;
-    } catch (e) {
-        return null;
+    } catch (e) { return null; }
+}
+
+let browser = null;
+let queue = Promise.resolve();
+const urlCache = new Map();
+const CACHE_MS = 10 * 60 * 1000;
+
+async function getBrowser() {
+    if (!browser) {
+        browser = await chromium.launch({
+            headless: true,
+            args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+        });
     }
+    return browser;
+}
+
+function enqueue(task) {
+    const run = queue.then(task, task);
+    queue = run.catch(() => {});
+    return run;
+}
+
+async function resolveViaBrowser(embedUrl) {
+    const b = await getBrowser();
+    const context = await b.newContext();
+    const page = await context.newPage();
+    let found = null;
+    page.on("response", (resp) => {
+        const u = resp.url();
+        const ct = resp.headers()["content-type"] || "";
+        if (!found && (u.includes(".m3u8") || ct.includes("mpegurl") || u.includes(".mp4"))) {
+            found = u;
+        }
+    });
+    try {
+        await page.goto(embedUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
+        for (let i = 0; i < 25 && !found; i++) await page.waitForTimeout(1000);
+    } finally {
+        await context.close().catch(() => {});
+    }
+    return found;
+}
+
+async function resolveStream(embedUrl, cacheKey) {
+    const hit = urlCache.get(cacheKey);
+    if (hit && Date.now() - hit.ts < CACHE_MS) return hit.url;
+    const url = await enqueue(() => resolveViaBrowser(embedUrl));
+    if (url) urlCache.set(cacheKey, { url, ts: Date.now() });
+    return url;
 }
 
 builder.defineStreamHandler(async ({ type, id }) => {
@@ -33,25 +80,32 @@ builder.defineStreamHandler(async ({ type, id }) => {
         let parts = id.split(":");
         if (parts[0] === "tmdb") parts = parts.slice(1);
         const baseId = parts[0];
-        let url;
+        let embedUrl, cacheKey;
 
         if (type === "movie") {
             const tmdbId = await toTmdbId("movie", baseId);
             if (!tmdbId) return { streams: [] };
-            url = `https://cinesrc.st/embed/movie/${tmdbId}`;
+            embedUrl = `https://cinesrc.st/embed/movie/${tmdbId}`;
+            cacheKey = `m:${tmdbId}`;
         } else {
             if (parts.length < 3) return { streams: [] };
             const season = parts[parts.length - 2];
             const episode = parts[parts.length - 1];
             const tmdbId = await toTmdbId("series", baseId);
             if (!tmdbId) return { streams: [] };
-            url = `https://cinesrc.st/embed/tv/${tmdbId}?s=${season}&e=${episode}&autoplay=true`;
+            embedUrl = `https://cinesrc.st/embed/tv/${tmdbId}?s=${season}&e=${episode}&autoplay=true`;
+            cacheKey = `s:${tmdbId}:${season}:${episode}`;
         }
 
+        const videoUrl = await resolveStream(embedUrl, cacheKey);
+        if (!videoUrl) {
+            return { streams: [{ externalUrl: embedUrl, title: "CineSrc (web)" }] };
+        }
         return {
             streams: [{
-                externalUrl: url,
-                title: "Lecture Auto CineSrc"
+                url: videoUrl,
+                title: "Lecture Auto CineSrc",
+                behaviorHints: { bingeGroup: cacheKey }
             }]
         };
     } catch (e) {
@@ -59,5 +113,5 @@ builder.defineStreamHandler(async ({ type, id }) => {
     }
 });
 
-const port = process.env.PORT || 8080;
+const port = process.env.PORT || 10000;
 serveHTTP(builder.getInterface(), { port });
