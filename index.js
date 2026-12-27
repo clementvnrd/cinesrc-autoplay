@@ -1,7 +1,10 @@
 const { addonBuilder, serveHTTP } = require("stremio-addon-sdk");
 const { chromium } = require("playwright");
 
-const builder = new addonBuilder({
+const app = express();
+const PORT = process.env.PORT || 10000;
+
+const MANIFEST = {
     id: "org.cinesrc.autoplay",
     version: "3.2.0",
     name: "CineSrc Auto-Play",
@@ -10,7 +13,7 @@ const builder = new addonBuilder({
     types: ["movie", "series"],
     idPrefixes: ["tt", "tmdb"],
     catalogs: []
-});
+};
 
 const tmdbCache = new Map();
 const urlCache = new Map();
@@ -82,8 +85,15 @@ async function resolveStream(embedUrl, cacheKey) {
     return url;
 }
 
-builder.defineStreamHandler(async ({ type, id }) => {
+app.get("/manifest.json", (req, res) => res.json(MANIFEST));
+app.get("/health", (req, res) => res.json({
+    ok: true, cache: urlCache.size, fail: failCache.size, ts: new Date().toISOString()
+}));
+
+app.get("/stream/:type/:id.json", async (req, res) => {
+    const t0 = Date.now();
     try {
+        const { type, id } = req.params;
         let parts = id.split(":");
         if (parts[0] === "tmdb") parts = parts.slice(1);
         const baseId = parts[0];
@@ -116,7 +126,8 @@ builder.defineStreamHandler(async ({ type, id }) => {
             }]
         };
     } catch (e) {
-        return { streams: [] };
+        console.error("[stream] error:", e.message);
+        res.json({ streams: [] });
     }
 });
 
