@@ -3,7 +3,7 @@ const { chromium } = require("playwright");
 
 const builder = new addonBuilder({
     id: "org.cinesrc.autoplay",
-    version: "3.0.0",
+    version: "3.2.0",
     name: "CineSrc Auto-Play",
     description: "Lecture automatique via cinesrc.st sans choix de source",
     resources: ["stream"],
@@ -13,6 +13,9 @@ const builder = new addonBuilder({
 });
 
 const tmdbCache = new Map();
+const urlCache = new Map();
+const CACHE_MS = 10 * 60 * 1000;
+
 async function toTmdbId(type, baseId) {
     if (!baseId.startsWith("tt")) return baseId;
     if (tmdbCache.has(baseId)) return tmdbCache.get(baseId);
@@ -27,14 +30,13 @@ async function toTmdbId(type, baseId) {
 
 let browser = null;
 let queue = Promise.resolve();
-const urlCache = new Map();
-const CACHE_MS = 10 * 60 * 1000;
 
 async function getBrowser() {
     if (!browser) {
         browser = await chromium.launch({
             headless: true,
-            args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+            args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage",
+                   "--disable-gpu", "--disable-blink-features=AutomationControlled"]
         });
     }
     return browser;
@@ -48,19 +50,24 @@ function enqueue(task) {
 
 async function resolveViaBrowser(embedUrl) {
     const b = await getBrowser();
-    const context = await b.newContext();
+    const context = await b.newContext({
+        userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    });
+    await context.addInitScript(() => {
+        Object.defineProperty(navigator, "webdriver", { get: () => undefined });
+    });
     const page = await context.newPage();
     let found = null;
     page.on("response", (resp) => {
         const u = resp.url();
-        const ct = resp.headers()["content-type"] || "";
+        const ct = (resp.headers() || {})["content-type"] || "";
         if (!found && (u.includes(".m3u8") || ct.includes("mpegurl") || u.includes(".mp4"))) {
             found = u;
         }
     });
     try {
-        await page.goto(embedUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
-        for (let i = 0; i < 25 && !found; i++) await page.waitForTimeout(1000);
+        await page.goto(embedUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
+        for (let i = 0; i < 20 && !found; i++) await page.waitForTimeout(1000);
     } finally {
         await context.close().catch(() => {});
     }
