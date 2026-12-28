@@ -1,9 +1,9 @@
 {
   "name": "cinesrc-autoplay",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "main": "index.js",
   "dependencies": {
-    "stremio-addon-sdk": "^1.6.10",
+    "express": "^4.21.2",
     "playwright": "1.66.0"
   }
 }
